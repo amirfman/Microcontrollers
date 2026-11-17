@@ -1,0 +1,317 @@
+#include "inc/tm4c1294ncpdt.h"
+#include <stdint.h>
+
+#define TIMER_CLOCK_HZ 16000000UL
+
+// Configure Port D pin 0 as output
+void GPIO_Init(void)
+{
+    SYSCTL_RCGCGPIO_R |= (1U << 3);
+
+    while ((SYSCTL_PRGPIO_R & (1U << 3)) == 0);
+
+    GPIO_PORTD_AHB_DIR_R |= 0x01;
+    GPIO_PORTD_AHB_DEN_R |= 0x01;
+    GPIO_PORTD_AHB_DATA_R &= ~0x01;
+}
+
+// Configure Timer0A
+void Timer0_Init(void)
+{
+    SYSCTL_RCGCTIMER_R |= 0x01;
+
+    while ((SYSCTL_PRTIMER_R & 0x01) == 0);
+
+    TIMER0_CTL_R &= ~0x01;  // Disable Timer0A
+    TIMER0_CFG_R = 0x00;    // 32-bit timer
+    TIMER0_TAMR_R = 0x01;   // One-Shot mode
+}
+
+// Sleep for ms milliseconds
+void sleep(int ms)
+{
+    uint32_t ticks;
+
+    if (ms <= 0)
+        return;
+
+    ticks = (TIMER_CLOCK_HZ / 1000UL) * (uint32_t)ms;
+
+    TIMER0_CTL_R &= ~0x01;
+
+    TIMER0_TAILR_R = ticks - 1;
+
+    TIMER0_ICR_R = 0x01;    // Clear timeout flag
+
+    TIMER0_CTL_R |= 0x01;  // Start timer
+
+    while ((TIMER0_RIS_R & 0x01) == 0)
+    {
+        // Wait for timeout
+    }
+
+    TIMER0_CTL_R &= ~0x01;
+    TIMER0_ICR_R = 0x01;
+}
+
+int main(void)
+{
+    GPIO_Init();
+    Timer0_Init();
+
+    while (1)
+    {
+        GPIO_PORTD_AHB_DATA_R |= 0x01;
+        sleep(10);
+
+        GPIO_PORTD_AHB_DATA_R &= ~0x01;
+        sleep(60);
+    }
+}
+
+
+=====================================================================================
+Part 2 
+=====================================================================================
+#include "inc/tm4c1294ncpdt.h"
+#include <stdint.h>
+#include <stdio.h>
+
+#define TIMER_CLOCK_HZ 16000000UL
+
+void GPIO_Init(void)
+{
+    SYSCTL_RCGCGPIO_R |= (1U << 3);
+
+    while ((SYSCTL_PRGPIO_R & (1U << 3)) == 0);
+
+    GPIO_PORTD_AHB_DIR_R |= 0x01;   // PD0 output
+    GPIO_PORTD_AHB_DIR_R &= ~0x02;  // PD1 input
+
+    GPIO_PORTD_AHB_DEN_R |= 0x03;
+    GPIO_PORTD_AHB_DATA_R |= 0x01;  // Trigger initially HIGH
+}
+
+void Timer_Init(void)
+{
+    SYSCTL_RCGCTIMER_R |= 0x03;
+
+    while ((SYSCTL_PRTIMER_R & 0x03) != 0x03);
+
+    // Timer0A: One-Shot delay
+    TIMER0_CTL_R &= ~0x01;
+    TIMER0_CFG_R = 0x00;
+    TIMER0_TAMR_R = 0x01;
+
+    // Timer1A: free-running down counter
+    TIMER1_CTL_R &= ~0x01;
+    TIMER1_CFG_R = 0x00;
+    TIMER1_TAMR_R = 0x02;
+    TIMER1_TAILR_R = 0xFFFFFFFF;
+    TIMER1_CTL_R |= 0x01;
+}
+
+void sleep(int ms)
+{
+    uint32_t ticks;
+
+    if (ms <= 0)
+        return;
+
+    ticks = (TIMER_CLOCK_HZ / 1000UL) * (uint32_t)ms;
+
+    TIMER0_CTL_R &= ~0x01;
+    TIMER0_TAILR_R = ticks - 1;
+    TIMER0_ICR_R = 0x01;
+    TIMER0_CTL_R |= 0x01;
+
+    while ((TIMER0_RIS_R & 0x01) == 0);
+
+    TIMER0_CTL_R &= ~0x01;
+    TIMER0_ICR_R = 0x01;
+}
+
+// Measure Echo pulse duration in timer ticks
+uint32_t Measure_Echo(void)
+{
+    uint32_t start, end;
+    uint32_t timeout_start;
+
+    // Trigger starts on falling edge
+    GPIO_PORTD_AHB_DATA_R |= 0x01;
+    sleep(1);
+
+    GPIO_PORTD_AHB_DATA_R &= ~0x01;
+    sleep(1);
+
+    GPIO_PORTD_AHB_DATA_R |= 0x01;
+
+    // Wait for Echo HIGH, with timeout
+    timeout_start = TIMER1_TAR_R;
+
+    while ((GPIO_PORTD_AHB_DATA_R & 0x02) == 0)
+    {
+        if ((uint32_t)(timeout_start - TIMER1_TAR_R)
+            > TIMER_CLOCK_HZ / 20)
+            return 0;
+    }
+
+    start = TIMER1_TAR_R;
+
+    // Wait for Echo LOW, with timeout
+    while (GPIO_PORTD_AHB_DATA_R & 0x02)
+    {
+        if ((uint32_t)(start - TIMER1_TAR_R)
+            > TIMER_CLOCK_HZ / 20)
+            return 0;
+    }
+
+    end = TIMER1_TAR_R;
+
+    return (uint32_t)(start - end);
+}
+
+int main(void)
+{
+    uint32_t ticks;
+    float time_seconds;
+    float distance_cm;
+
+    GPIO_Init();
+    Timer_Init();
+
+    while (1)
+    {
+        ticks = Measure_Echo();
+
+        if (ticks != 0)
+        {
+            time_seconds =
+                (float)ticks / TIMER_CLOCK_HZ;
+
+            distance_cm =
+                (34300.0f * time_seconds) / 2.0f;
+
+            printf("Distance: %.2f cm\n", distance_cm);
+        }
+        else
+        {
+            printf("Echo timeout\n");
+        }
+
+        sleep(100);
+    }
+}
+
+=========================================================================
+part 3 pendulum
+=========================================================================
+#include "inc/tm4c1294ncpdt.h"
+#include <stdint.h>
+
+#define TIMER_CLOCK_HZ 16000000UL
+
+void GPIO_Init(void)
+{
+    // Enable Port M and Port L
+    SYSCTL_RCGCGPIO_R |= (1U << 11) | (1U << 10);
+
+    while ((SYSCTL_PRGPIO_R &
+           ((1U << 11) | (1U << 10))) !=
+           ((1U << 11) | (1U << 10)));
+
+    // PM0-PM7: LED outputs
+    GPIO_PORTM_DIR_R = 0xFF;
+    GPIO_PORTM_DEN_R = 0xFF;
+    GPIO_PORTM_DATA_R = 0x00;
+
+    // PL0: direction signal input
+    GPIO_PORTL_DIR_R &= ~0x01;
+    GPIO_PORTL_DEN_R |= 0x01;
+}
+
+void Timer0_Init(void)
+{
+    SYSCTL_RCGCTIMER_R |= 0x01;
+
+    while ((SYSCTL_PRTIMER_R & 0x01) == 0);
+
+    TIMER0_CTL_R &= ~0x01;
+    TIMER0_CFG_R = 0x00;
+    TIMER0_TAMR_R = 0x01;
+}
+
+void sleep(int ms)
+{
+    uint32_t ticks;
+
+    if (ms <= 0)
+        return;
+
+    ticks = (TIMER_CLOCK_HZ / 1000UL) * (uint32_t)ms;
+
+    TIMER0_CTL_R &= ~0x01;
+    TIMER0_TAILR_R = ticks - 1;
+    TIMER0_ICR_R = 0x01;
+    TIMER0_CTL_R |= 0x01;
+
+    while ((TIMER0_RIS_R & 0x01) == 0);
+
+    TIMER0_CTL_R &= ~0x01;
+    TIMER0_ICR_R = 0x01;
+}
+
+// Display a horizontal bar on 8 LEDs
+void Display_Bar(uint32_t distance_cm)
+{
+    uint8_t leds;
+    uint32_t level;
+
+    // Example scale: 0 to 80 cm
+    if (distance_cm > 80)
+        distance_cm = 80;
+
+    level = (distance_cm * 8) / 80;
+
+    if (level == 0)
+        leds = 0x00;
+    else
+        leds = (uint8_t)((1U << level) - 1U);
+
+    GPIO_PORTM_DATA_R = leds;
+
+    sleep(2);
+
+    GPIO_PORTM_DATA_R = 0x00;
+}
+
+int main(void)
+{
+    uint32_t distance_cm = 40;
+    uint8_t previous;
+    uint8_t current;
+
+    GPIO_Init();
+    Timer0_Init();
+
+    previous = GPIO_PORTL_DATA_R & 0x01;
+
+    while (1)
+    {
+        current = GPIO_PORTL_DATA_R & 0x01;
+
+        // Detect rising edge: left reversal
+        if (current && !previous)
+        {
+            Display_Bar(distance_cm);
+        }
+
+        // Detect falling edge: right reversal
+        if (!current && previous)
+        {
+            Display_Bar(distance_cm);
+        }
+
+        previous = current;
+    }
+}
